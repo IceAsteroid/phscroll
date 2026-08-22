@@ -1774,19 +1774,41 @@ Overlays and text properties are taken into account as much as possible."
 
 ;; Text Width Calculation
 
+(defun phscroll-no-width-affecting-text-props-p (beg end)
+  "Return non-nil if BEG..END has no width-affecting text properties.
+
+The properties checked are display, invisible, and composition."
+  (and (null (get-text-property beg 'display))
+       (null (get-text-property beg 'invisible))
+       (null (get-text-property beg 'composition))
+       (= (next-single-property-change beg 'display nil end) end)
+       (= (next-single-property-change beg 'invisible nil end) end)
+       (= (next-single-property-change beg 'composition nil end) end)))
+
+(defun phscroll-width-fast-p (beg end cache)
+  "Return non-nil if BEG..END can be measured with built-in functions.
+
+This is possible when CACHE is the symbol `empty' (no width-affecting
+overlays) and the region has no display/invisible/composition text
+properties."
+  (and (eq cache 'empty)
+       (phscroll-no-width-affecting-text-props-p beg end)))
+
 (defun phscroll-text-width (beg end &optional cache-arg)
   "Return the width in columns of the text between BEG and END.
 
 CACHE-ARG is the list returned by `phscroll-get-overlay-cache'; if nil,
 this function calls `phscroll-get-overlay-cache' internally."
-  (let ((width 0)
-        (pos beg)
-        (cache (or cache-arg (phscroll-get-overlay-cache beg end))))
-    (while (< pos end)
-      (let ((width-next (phscroll-char-width-next pos cache)))
-        (setq width (+ width (car width-next)))
-        (setq pos (cdr width-next))))
-    width))
+  (let ((cache (or cache-arg (phscroll-get-overlay-cache beg end))))
+    (if (phscroll-width-fast-p beg end cache)
+        (string-width (buffer-substring-no-properties beg end))
+      (let ((width 0)
+            (pos beg))
+        (while (< pos end)
+          (let ((width-next (phscroll-char-width-next pos cache)))
+            (setq width (+ width (car width-next)))
+            (setq pos (cdr width-next))))
+        width))))
 
 (defun phscroll-string-width (str &optional cache-arg)
   "Return the width in columns of STR.
@@ -1810,22 +1832,31 @@ CACHE-ARG is the list returned by `phscroll-get-overlay-cache'; if nil,
 this function calls `phscroll-get-overlay-cache' internally."
   ;;ignore-overlay: (truncate-string-to-width str end-column)
   (phscroll-log "truncate-string-to-width str=%s end-column=%s cache-arg=%s" str end-column cache-arg)
-  (let* ((width 0)
-         (prev-width 0)
-         (beg (car str))
+  (let* ((beg (car str))
          (end (cdr str))
-         (pos beg)
-         (prev-pos pos)
          (cache (or cache-arg (phscroll-get-overlay-cache beg end))))
-    (while (and (< pos end) (<= width end-column))
-      (let ((width-next (phscroll-char-width-next pos cache)))
-        (setq prev-pos pos)
-        (setq prev-width width)
-        (setq width (+ width (car width-next)))
-        (setq pos (cdr width-next))))
-    (if (> width end-column)
-        (cons (cons beg prev-pos) prev-width)
-      (cons (cons beg pos) width))))
+    (if (phscroll-width-fast-p beg end cache)
+        ;; Fast path: no width-affecting overlays or text properties.
+        ;; The builtin `truncate-string-to-width' returns the largest
+        ;; prefix whose width is <= END-COLUMN, which is exactly what the
+        ;; slow path computes.
+        (let* ((s (buffer-substring-no-properties beg end))
+               (r (truncate-string-to-width s end-column)))
+          (cons (cons beg (+ beg (length r)))
+                (string-width r)))
+      (let* ((width 0)
+             (prev-width 0)
+             (pos beg)
+             (prev-pos pos))
+        (while (and (< pos end) (<= width end-column))
+          (let ((width-next (phscroll-char-width-next pos cache)))
+            (setq prev-pos pos)
+            (setq prev-width width)
+            (setq width (+ width (car width-next)))
+            (setq pos (cdr width-next))))
+        (if (> width end-column)
+            (cons (cons beg prev-pos) prev-width)
+          (cons (cons beg pos) width))))))
 
 (defun phscroll-substring-over-width (str end-column &optional cache-arg)
   "Return the substring of STR that covers at least END-COLUMN columns from
@@ -1844,16 +1875,35 @@ Return value format: (RESULT-STR . RESULT-STR-WIDTH)"
   ;;   (while (and (< i len) (< (phscroll-string-width (phscroll-substring str 0 i)) end-column))
   ;;     (setq i (1+ i)))
   ;;   (phscroll-substring str 0 i))
-  (let* ((width 0)
-         (beg (car str))
+  (let* ((beg (car str))
          (end (cdr str))
-         (pos beg)
          (cache (or cache-arg (phscroll-get-overlay-cache beg end))))
-    (while (and (< pos end) (< width end-column))
-      (let ((width-next (phscroll-char-width-next pos cache)))
-        (setq width (+ width (car width-next)))
-        (setq pos (cdr width-next))))
-    (cons (cons beg pos) width)))
+    (if (phscroll-width-fast-p beg end cache)
+        ;; Fast path: no width-affecting overlays or text properties.
+        (if (<= end-column 0)
+            ;; The empty prefix has width 0, which is >= END-COLUMN.
+            (cons (cons beg beg) 0)
+          (let ((s (buffer-substring-no-properties beg end)))
+            (if (<= (string-width s) end-column)
+                (cons (cons beg end) (string-width s))
+              ;; Binary search for the smallest prefix whose width is
+              ;; >= END-COLUMN (width is monotonic non-decreasing).
+              (let ((lo 0)
+                    (hi (length s)))
+                (while (< (1+ lo) hi)
+                  (let ((mid (/ (+ lo hi) 2)))
+                    (if (< (string-width (substring s 0 mid)) end-column)
+                        (setq lo mid)
+                      (setq hi mid))))
+                (cons (cons beg (+ beg hi))
+                      (string-width (substring s 0 hi)))))))
+      (let* ((width 0)
+             (pos beg))
+        (while (and (< pos end) (< width end-column))
+          (let ((width-next (phscroll-char-width-next pos cache)))
+            (setq width (+ width (car width-next)))
+            (setq pos (cdr width-next))))
+        (cons (cons beg pos) width)))))
 
 
 ;; Text Width Calculation (In Pixels)
