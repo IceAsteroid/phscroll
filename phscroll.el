@@ -783,13 +783,21 @@ Invalidation means marking them as needing a display update."
    (min (phscroll-window-start window))
    (max (phscroll-window-end window))))
 
+(defvar phscroll--window-width-cache nil
+  "Cache of `phscroll-window-width' during one display update.
+
+Bound to a cons cell by `phscroll-update-areas-in-window'.  The value
+is (WINDOW . WIDTH) where WINDOW is the window the width was computed
+for.  When not bound (nil), no caching is performed.")
+
 (defun phscroll-update-areas-in-window (&optional redraw window)
   "Update the display of scroll area objects within the visible range of WINDOW.
 
 If REDRAW is non-nil, also re-update already updated portions within the range."
   ;; (phscroll-log "Update Areas In Window: %s %s" redraw window)
-  (cl-loop for area in (phscroll-areas-in-window window)
-           do (phscroll-update-area-display area redraw window)))
+  (let ((phscroll--window-width-cache (cons nil nil)))
+    (cl-loop for area in (phscroll-areas-in-window window)
+             do (phscroll-update-area-display area redraw window))))
 
 ;;;;; Updated Range List Management
 
@@ -1221,20 +1229,28 @@ This is the implementation of `phscroll-mwheel-scroll-left' and
                                (overlay-get ov 'before-string)))))))
 
 (defun phscroll-window-width (&optional window)
-  (max
-   0
-   (-
-    (window-body-width window)
-    (phscroll-margin-right)
-    ;; line numbers
-    (if (fboundp 'line-number-display-width) ;;Emacs 26.1 or later
-        (ceiling
-         (save-excursion ;;なぜかpointが変わることがある。redisplay中だから？
-           (if window
-               (with-selected-window window
-                 (line-number-display-width 'columns))
-             (line-number-display-width 'columns))))
-      0))))
+  (let ((cache phscroll--window-width-cache))
+    (if (and (consp cache)
+             (eq (car cache) (or window (selected-window))))
+        (cdr cache)
+      (let ((w (max
+                0
+                (-
+                 (window-body-width window)
+                 (phscroll-margin-right)
+                 ;; line numbers
+                 (if (fboundp 'line-number-display-width) ;;Emacs 26.1 or later
+                     (ceiling
+                      (save-excursion ;;なぜかpointが変わることがある。redisplay中だから？
+                        (if window
+                            (with-selected-window window
+                              (line-number-display-width 'columns))
+                          (line-number-display-width 'columns))))
+                   0)))))
+        (when (consp cache)
+          (setq phscroll--window-width-cache
+                (cons (or window (selected-window)) w)))
+        w))))
 
 
 
