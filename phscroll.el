@@ -1311,7 +1311,21 @@ WINDOW is the window to display in; nil means the selected window."
                                                    update-begin update-end
                                                    window)))
           ;; Mark [update-begin, actual-end) as updated
-          (phscroll-area-add-updated-range update-begin actual-end area))))))
+          (phscroll-area-add-updated-range update-begin actual-end area)))
+
+      ;; Remove line veils outside the union of the visible ranges of
+      ;; all windows showing the buffer, so that long areas do not
+      ;; accumulate overlays as the user scrolls through them.  The
+      ;; union (rather than just this window's range) is used because
+      ;; overlays are buffer-wide: pruning to a single window would
+      ;; remove veils that other windows showing the same area still
+      ;; need.  Skipped while fontifying (the update range is the
+      ;; fontify chunk, not the window range) and when the buffer is
+      ;; not shown in any window (the visible ranges are unknown).
+      (when (null phscroll-fontify-range)
+        (let ((visible-ranges (phscroll-visible-range-union)))
+          (when visible-ranges
+            (phscroll-prune-line-veils area visible-ranges)))))))
 
 (defcustom phscroll-update-area-max-time 10.0
   "Maximum time (in seconds) for updating the display of phscroll areas.
@@ -1340,6 +1354,53 @@ See: `phscroll-update-area-max-lines' variable."
     (`(window-height . ,(and (pred integerp) n))
      (* (window-height window 'ceiling) n))
     (_ 1000)))
+
+(defun phscroll-visible-range-union ()
+  "Return the union of the visible ranges of all windows showing the
+current buffer, as a list of (BEG . END) pairs sorted by BEG.
+
+Ranges that overlap or touch are merged.  Return nil if the buffer is
+not shown in any window."
+  (let (ranges merged)
+    (dolist (w (get-buffer-window-list (current-buffer) nil t))
+      (let ((beg (phscroll-window-start w))
+            (end (phscroll-window-end w)))
+        (when (< beg end)
+          (push (cons beg end) ranges))))
+    (setq ranges (sort ranges (lambda (a b) (< (car a) (car b)))))
+    (dolist (r ranges)
+      (if (and merged (<= (car r) (cdar merged)))
+          (setcdr (car merged) (max (cdar merged) (cdr r)))
+        (push r merged)))
+    (nreverse merged)))
+
+(defun phscroll-prune-line-veils (area visible-ranges)
+  "Remove the line veils of AREA outside VISIBLE-RANGES.
+
+VISIBLE-RANGES is a list of (BEG . END) pairs as returned by
+`phscroll-visible-range-union'.
+
+The updated range list of AREA is invalidated accordingly, so that the
+pruned lines are re-veiled when they become visible again.
+
+This keeps the number of veil overlays proportional to the visible
+window size instead of the whole area, preventing long areas from
+accumulating overlays as the user scrolls through them."
+  (let* ((area-begin (phscroll-area-begin area))
+         (area-end (phscroll-area-end area))
+         (pos area-begin))
+    (dolist (r visible-ranges)
+      (let ((rbeg (max area-begin (car r)))
+            (rend (min area-end (cdr r))))
+        ;; Region between the previous visible range and this one
+        (when (< pos rbeg)
+          (phscroll-remove-line-veils-region pos rbeg)
+          (phscroll-area-remove-updated-range pos rbeg area))
+        (setq pos (max pos rend))))
+    ;; Region below the last visible range
+    (when (< pos area-end)
+      (phscroll-remove-line-veils-region pos area-end)
+      (phscroll-area-remove-updated-range pos area-end area))))
 
 (defun phscroll-update-area-lines-display (area
                                            scroll-column
