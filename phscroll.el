@@ -1358,19 +1358,32 @@ scroll AREA."
     (let ((start-time (float-time))
           (line-count 0)
           (updated-line-count 0)
-          (updated-line-limit (phscroll-update-area-max-lines window)))
+          (updated-line-limit (phscroll-update-area-max-lines window))
+          ;; Compute the overlay cache for the whole update range once.
+          ;; If there are no width-affecting overlays anywhere in the
+          ;; range (the common case, e.g. a plain org table), every line
+          ;; reuses the 'empty cache and skips the per-line
+          ;; `overlays-in' + sort entirely.
+          (range-overlay-cache (phscroll-get-overlay-cache
+                                update-begin update-end)))
 
       (while (and (< (point) update-end)
                   (< (- (float-time) start-time) phscroll-update-area-max-time)
                   (< updated-line-count updated-line-limit))
-        (let ((line-begin (phscroll-line-begin))
-              (line-end (phscroll-line-end)))
+        ;; NOTE: `let*' is required because LINE-OVERLAYS refers to
+        ;; LINE-BEGIN and LINE-END bound in the same binding form.
+        (let* ((line-begin (phscroll-line-begin))
+               (line-end (phscroll-line-end))
+               (line-overlays (if (eq range-overlay-cache 'empty)
+                                  'empty
+                                (phscroll-get-overlay-cache line-begin line-end))))
           (when (phscroll-area-needs-update-range line-begin line-end area)
             ;;(message "update line %d" (point))
             (phscroll-remove-line-veils line-begin line-end)
             (save-excursion
               (phscroll-update-current-line-display line-begin line-end
-                                                    scroll-column window))
+                                                    scroll-column window
+                                                    line-overlays))
             (cl-incf updated-line-count))
           ;; goto next line
           (cl-incf line-count)
@@ -1384,7 +1397,8 @@ scroll AREA."
       (point))))
 
 (defun phscroll-update-current-line-display (line-begin line-end
-                                                        scroll-column window)
+                                                        scroll-column window
+                                                        &optional line-overlays)
   "Update the display of a single line within a scroll area.
 
 The current point is assumed to be at the beginning of the line.
@@ -1392,7 +1406,10 @@ The current point is assumed to be at the beginning of the line.
 SCROLL-COLUMN is the number of columns to be hidden on the left side of
 the window.
 
-WINDOW is the window to display in; nil means the selected window."
+WINDOW is the window to display in; nil means the selected window.
+
+LINE-OVERLAYS is the overlay cache for the line as returned by
+`phscroll-get-overlay-cache'; if nil, it is computed here."
   ;; | line                            |
   ;; | left(9) | middle(14)   | right  |  <part(limit)
   ;; |ABCDEFGHI|JKLMNOPQRSTUVW|XYZ01234|
@@ -1400,7 +1417,8 @@ WINDOW is the window to display in; nil means the selected window."
   (let* ((window-width (phscroll-window-width-at (point) window))
          ;; current line
          (line-str (phscroll-buffer-substring line-begin line-end))
-         (line-overlays (phscroll-get-overlay-cache line-begin line-end))
+         (line-overlays (or line-overlays
+                            (phscroll-get-overlay-cache line-begin line-end)))
          ;; left invisible
          (left-limit-width scroll-column)
          (left-str-width (phscroll-substring-over-width
