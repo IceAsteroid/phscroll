@@ -619,13 +619,17 @@ is visible within the window."
             (step (if (= hscroll-step 0)
                       (/ (1+ (phscroll-window-width-at pos nil)) 2)
                     hscroll-step)))
-        (cond
-         ((< pos-column (+ scroll-column hscroll-margin))
-          (phscroll-set-scroll-column
-           (max 0 (- pos-column hscroll-margin step)) area))
-         ((> pos-column (+ scroll-column (- window-width hscroll-margin)))
-          (phscroll-set-scroll-column
-           (+ (- pos-column window-width) hscroll-margin step) area)))))))
+        ;; Scrolling cannot help when wrap-prefixes or before-strings
+        ;; leave no visible width, and the right-edge test would compute
+        ;; a bogus scroll position.
+        (when (> window-width 0)
+          (cond
+           ((< pos-column (+ scroll-column hscroll-margin))
+            (phscroll-set-scroll-column
+             (max 0 (- pos-column hscroll-margin step)) area))
+           ((> pos-column (+ scroll-column (- window-width hscroll-margin)))
+            (phscroll-set-scroll-column
+             (+ (- pos-column window-width) hscroll-margin step) area))))))))
 
 (defun phscroll-recenter (&optional arg)
   "If there is a scroll area at the current point, horizontally scroll it
@@ -1216,17 +1220,22 @@ This is the implementation of `phscroll-mwheel-scroll-left' and
      (point))))
 
 (defun phscroll-window-width-at (pos window)
-  (-
-   (phscroll-window-width window)
-   ;; Count wrap-prefix width.
-   ;; org-indent uses this.
-   (length (get-text-property pos 'wrap-prefix))
-   ;; Count before-string width at the beginning of the line.
-   ;; org-table-overlay-coordinates uses this.
-   (let ((bol (phscroll-line-begin pos)))
-     (cl-loop for ov in (overlays-at bol)
-              sum (length (and (equal (overlay-start ov) bol)
-                               (overlay-get ov 'before-string)))))))
+  ;; Wrap-prefixes and before-strings may use more than the window width.
+  ;; Keep the result non-negative: line layout treats a negative width as
+  ;; if the whole line were overflow.
+  (max
+   0
+   (-
+    (phscroll-window-width window)
+    ;; Count wrap-prefix width.
+    ;; org-indent uses this.
+    (length (get-text-property pos 'wrap-prefix))
+    ;; Count before-string width at the beginning of the line.
+    ;; org-table-overlay-coordinates uses this.
+    (let ((bol (phscroll-line-begin pos)))
+      (cl-loop for ov in (overlays-at bol)
+               sum (length (and (equal (overlay-start ov) bol)
+                                (overlay-get ov 'before-string))))))))
 
 (defun phscroll-window-width (&optional window)
   (let ((cache phscroll--window-width-cache))
@@ -1489,7 +1498,10 @@ LINE-OVERLAYS is the overlay cache for the line as returned by
          (left-overflow (max 0 (- left-width scroll-column))) ;; 0 ~ overflow
          (left-len (phscroll-string-length left-str))
          ;; middle visible
-         (middle-limit-width (- window-width left-overflow))
+         ;; The left overflow can consume the whole window width; with
+         ;; `phscroll-use-fringe' nil, a negative limit would make the
+         ;; shortage passed to `make-string' negative.
+         (middle-limit-width (max 0 (- window-width left-overflow)))
          (middle-str-width
           (if phscroll-calculate-in-pixels
               (phscroll-truncate-string-to-width-px
