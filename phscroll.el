@@ -619,9 +619,9 @@ is visible within the window."
             (step (if (= hscroll-step 0)
                       (/ (1+ (phscroll-window-width-at pos nil)) 2)
                     hscroll-step)))
-        ;; Scrolling cannot help when wrap-prefixes or before-strings
-        ;; leave no visible width, and the right-edge test would compute
-        ;; a bogus scroll position.
+        ;; Scrolling cannot help when line prefixes, wrap-prefixes or
+        ;; before-strings leave no visible width, and the right-edge test
+        ;; would compute a bogus scroll position.
         (when (> window-width 0)
           (cond
            ((< pos-column (+ scroll-column hscroll-margin))
@@ -1220,16 +1220,18 @@ This is the implementation of `phscroll-mwheel-scroll-left' and
      (point))))
 
 (defun phscroll-window-width-at (pos window)
-  ;; Wrap-prefixes and before-strings may use more than the window width.
-  ;; Keep the result non-negative: line layout treats a negative width as
-  ;; if the whole line were overflow.
+  ;; Line prefixes, wrap-prefixes and before-strings may use more than the
+  ;; window width.  Keep the result non-negative: line layout treats a
+  ;; negative width as if the whole line were overflow.
   (max
    0
    (-
     (phscroll-window-width window)
-    ;; Count wrap-prefix width.
-    ;; org-indent uses this.
-    (length (get-text-property pos 'wrap-prefix))
+    ;; Count `line-prefix', which redisplay shows at the start of the first
+    ;; screen line.  Fall back to `wrap-prefix' for modes that only use
+    ;; that; it is a conservative bound on the first line's prefix.
+    (length (or (get-text-property pos 'line-prefix)
+                (get-text-property pos 'wrap-prefix)))
     ;; Count before-string width at the beginning of the line.
     ;; org-table-overlay-coordinates uses this.
     (let ((bol (phscroll-line-begin pos)))
